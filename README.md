@@ -1,12 +1,10 @@
 # lifting-motor
 
-Rust driver for the **Adora robot lifting (leadscrew) motor**.
+Rust driver for the **ADORA lifting (leadscrew) motor**.
 
 The motor speaks a Modbus-RTU-like protocol over a serial port
 (`/dev/ttyACM0` @ 19200 baud) or over UDP (`192.168.1.30:1232`, Ethernet
-gateway). This crate is a faithful port of the reference Python driver
-`SerialLiftingMotor.py` from the [Adora_Robots](https://github.com/anomalyco/Adora_Robots)
-repository, so every frame sent and every value computed is byte-identical.
+gateway). The crate provides both a library API and a standalone CLI.
 
 ## Usage
 
@@ -29,7 +27,7 @@ if let Some(mm) = motor.read_position()? {
 ### As a CLI
 
 ```sh
-# UDP gateway mode (as used in the reference driver)
+# UDP gateway mode
 lifting-motor --mode udp read
 lifting-motor --mode udp pos 200
 lifting-motor --mode udp zero
@@ -52,10 +50,10 @@ lifting-motor --mode udp
 | Stroke | 700 mm (1100 revolutions, raw limit `36044800`) |
 | Max commanded position | 695 mm (700 - 5 mm headroom) |
 
-Position conversions truncate towards zero, exactly like the Python driver
-(`np.int32(...)` / `int(...)`).
+Position conversions truncate towards zero, matching the behaviour of the
+`np.int32(...)` / `int(...)` conversions used in the original tooling.
 
-## Protocol notes
+## Protocol
 
 - Frame layout: `[slave 0x01, function, data..., crc_hi, crc_lo]`
 - `0x03` read registers (0x0016, 2 words) → global position
@@ -66,13 +64,8 @@ Position conversions truncate towards zero, exactly like the Python driver
   - `00 03 13 88` acceleration 5000
   - `00 02 05 DC` speed 1500
 
-### Difference from the Python driver
-
-The reference driver hardcodes the "enable motor" frame CRC as
-`01 06 00 01 00 01 48 CA`, but the correct CRC for this frame is `19 CA`
-(verified against the reference CRC tables and standard Modbus-CRC16 tools).
-This crate always computes the CRC dynamically, so it sends the correct
-value. All other frames are identical to the Python driver.
+The CRC is always computed dynamically as standard Modbus CRC16
+(e.g. `01 06 00 01 00 01` → `19 CA`); nothing is hardcoded.
 
 ## Building for the Jetson Orin (aarch64)
 
@@ -90,8 +83,8 @@ See `.cargo/config.toml` for the optional cross-compile setup.
 
 - **First use**: always send position `0` first and verify the screw is at
   the zero point (closest to the chassis/motor side) before any motion.
-- The motor runs at 24 V with a 700 mm stroke and no physical limit switch
-  protection in this driver; software clamping is the only protection.
+- The motor runs at 24 V with a 700 mm stroke; software clamping is the only
+  protection, there are no physical limit switches.
 
 ## License
 

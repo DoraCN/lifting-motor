@@ -10,7 +10,7 @@
 //!   unit conversion and limit clamping)
 //!
 //! The protocol behaviour is a faithful port of the reference Python driver
-//! `SerialLiftingMotor.py` used in the Adora robot stack.
+//! `SerialLiftingMotor.py`.
 //!
 //! # Example
 //!
