@@ -10,9 +10,18 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use lifting_motor::{
-    DEFAULT_SERIAL_BAUD, DEFAULT_SERIAL_PORT, DEFAULT_UDP_IP, DEFAULT_UDP_PORT, LiftingMotor,
-    SerialTransport, Transport, UdpTransport,
+    DEFAULT_MAX_POSITION_MM, DEFAULT_MIN_POSITION_MM, DEFAULT_SERIAL_BAUD, DEFAULT_SERIAL_PORT,
+    DEFAULT_UDP_IP, DEFAULT_UDP_PORT, LiftingMotor, SerialTransport, Transport, UdpTransport,
 };
+
+/// Read a position window bound from the environment (millimetres), falling
+/// back to `default` when unset or unparseable.
+fn read_env_mm(name: &str, default: f64) -> f64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(default)
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -131,7 +140,9 @@ fn main() -> Result<()> {
     } else {
         transport
     };
-    let mut motor = LiftingMotor::new(transport);
+    let min_mm = read_env_mm("LIFTING_MOTOR_MIN_MM", DEFAULT_MIN_POSITION_MM);
+    let max_mm = read_env_mm("LIFTING_MOTOR_MAX_MM", DEFAULT_MAX_POSITION_MM);
+    let mut motor = LiftingMotor::new(transport).with_position_limits(min_mm, max_mm);
 
     if !cli.no_init {
         motor.init().context("motor init failed")?;

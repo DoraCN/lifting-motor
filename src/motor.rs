@@ -7,7 +7,8 @@
 //! - encoder counts per revolution: 32768 (`RATIO_K_2`)
 //! - millimetres travelled per revolution: 0.63636364 (`RATIO_K_1`)
 //! - position limits: `[0, 36044800]` (32768 * 1100 revolutions == 700 mm)
-//! - a millimetre command is clamped to `max_lifting_distance - 5` mm first
+//! - millimetre commands are clamped to a configurable `[min, max]` window
+//!   (default 250..=700 mm) before conversion
 //! - encoder -> mm conversion truncates towards zero (like Python `int()`)
 
 use std::thread;
@@ -30,8 +31,11 @@ pub const MIN_MOTOR_POSITION: i32 = 0;
 /// Highest accepted raw motor position (32768 * 1100 revolutions == 700 mm).
 pub const MAX_MOTOR_POSITION: i32 = 36_044_800;
 
-/// Default stroke of the screw, in millimetres.
-pub const DEFAULT_MAX_LIFTING_DISTANCE_MM: f64 = 700.0;
+/// Default lower bound of the position command window, in millimetres.
+pub const DEFAULT_MIN_POSITION_MM: f64 = 250.0;
+
+/// Default upper bound of the position command window, in millimetres.
+pub const DEFAULT_MAX_POSITION_MM: f64 = 700.0;
 
 /// Pause between the individual motor-init frames.
 const INIT_FRAME_DELAY: Duration = Duration::from_millis(200);
@@ -39,7 +43,8 @@ const INIT_FRAME_DELAY: Duration = Duration::from_millis(200);
 /// Driver for the Adora lifting (leadscrew) motor.
 pub struct LiftingMotor<T: Transport> {
     transport: T,
-    max_lifting_distance_mm: f64,
+    min_position_mm: f64,
+    max_position_mm: f64,
     position_mm: i64,
 }
 
@@ -48,14 +53,17 @@ impl<T: Transport> LiftingMotor<T> {
     pub fn new(transport: T) -> Self {
         Self {
             transport,
-            max_lifting_distance_mm: DEFAULT_MAX_LIFTING_DISTANCE_MM,
+            min_position_mm: DEFAULT_MIN_POSITION_MM,
+            max_position_mm: DEFAULT_MAX_POSITION_MM,
             position_mm: 0,
         }
     }
 
-    /// Override the stroke used to clamp millimetre commands (default 700 mm).
-    pub fn with_max_lifting_distance(mut self, mm: f64) -> Self {
-        self.max_lifting_distance_mm = mm;
+    /// Override the `[min, max]` window (millimetres) used to clamp position
+    /// commands (defaults: 250..=700).
+    pub fn with_position_limits(mut self, min_mm: f64, max_mm: f64) -> Self {
+        self.min_position_mm = min_mm;
+        self.max_position_mm = max_mm;
         self
     }
 
@@ -86,12 +94,11 @@ impl<T: Transport> LiftingMotor<T> {
 
     /// Move the screw to `mm` millimetres from zero.
     ///
-    /// The command is first clamped to `max_lifting_distance - 5` mm (5 mm
-    /// headroom), then converted to encoder counts, then clamped again to the
-    /// raw position limits inside [`Self::set_position_raw`].
+    /// The command is first clamped to the configured `[min, max]` window
+    /// (default 250..=700 mm), then converted to encoder counts, then clamped
+    /// again to the raw position limits inside [`Self::set_position_raw`].
     pub fn set_position_mm(&mut self, mm: f64) -> Result<()> {
-        let max_cmd = self.max_lifting_distance_mm - 5.0;
-        let clamped_mm = mm.min(max_cmd);
+        let clamped_mm = mm.clamp(self.min_position_mm, self.max_position_mm);
         let encoder = (clamped_mm / RATIO_K_1 * RATIO_K_2) as i32;
         self.set_position_raw(encoder)
     }
@@ -177,34 +184,60 @@ mod tests {
         let t = LoopbackTransport::new();
         let mut motor = LiftingMotor::new(t);
 
-        // 0 mm -> 0 encoder counts
+        // default window is 250..=700 mm: below min clamps to 250
+        let expected = (250.0 / RATIO_K_1 * RATIO_K_2) as i32;
         motor.set_position_mm(0.0).unwrap();
         assert_eq!(
             motor.transport.sent_frames().last().unwrap(),
-            &crate::modbus::frame_set_position(0)
+            &crate::modbus::frame_set_position(expected)
         );
-
-        // 200 mm -> 200 / 0.63636364 * 32768
-        let expected = (200.0 / RATIO_K_1 * RATIO_K_2) as i32;
         motor.set_position_mm(200.0).unwrap();
         assert_eq!(
             motor.transport.sent_frames().last().unwrap(),
             &crate::modbus::frame_set_position(expected)
         );
 
-        // Above the stroke: clamped to 695 mm first
-        let clamped = ((700.0 - 5.0) / RATIO_K_1 * RATIO_K_2) as i32;
+        // in-window value passes through unchanged
+        let expected = (500.0 / RATIO_K_1 * RATIO_K_2) as i32;
+        motor.set_position_mm(500.0).unwrap();
+        assert_eq!(
+            motor.transport.sent_frames().last().unwrap(),
+            &crate::modbus::frame_set_position(expected)
+        );
+
+        // above max clamps to 700
+        let clamped = (700.0 / RATIO_K_1 * RATIO_K_2) as i32;
         motor.set_position_mm(10_000.0).unwrap();
         assert_eq!(
             motor.transport.sent_frames().last().unwrap(),
             &crate::modbus::frame_set_position(clamped)
         );
+    }
 
-        // Negative command: encoder negative, then clamped to 0 by set_position_raw
-        motor.set_position_mm(-50.0).unwrap();
+    #[test]
+    fn set_position_mm_respects_custom_window() {
+        let t = LoopbackTransport::new();
+        let mut motor = LiftingMotor::new(t).with_position_limits(100.0, 400.0);
+
+        motor.set_position_mm(50.0).unwrap();
+        let expected = (100.0 / RATIO_K_1 * RATIO_K_2) as i32;
         assert_eq!(
             motor.transport.sent_frames().last().unwrap(),
-            &crate::modbus::frame_set_position(0)
+            &crate::modbus::frame_set_position(expected)
+        );
+
+        motor.set_position_mm(900.0).unwrap();
+        let expected = (400.0 / RATIO_K_1 * RATIO_K_2) as i32;
+        assert_eq!(
+            motor.transport.sent_frames().last().unwrap(),
+            &crate::modbus::frame_set_position(expected)
+        );
+
+        motor.set_position_mm(250.0).unwrap();
+        let expected = (250.0 / RATIO_K_1 * RATIO_K_2) as i32;
+        assert_eq!(
+            motor.transport.sent_frames().last().unwrap(),
+            &crate::modbus::frame_set_position(expected)
         );
     }
 

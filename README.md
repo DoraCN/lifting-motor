@@ -16,12 +16,8 @@ use lifting_motor::{LiftingMotor, UdpTransport};
 let transport = UdpTransport::open("192.168.1.30", 1232)?;
 let mut motor = LiftingMotor::new(transport);
 motor.init()?;                 // enable Modbus, enable motor, set speed/accel
+motor.set_position_mm(500.0)?; // move to 500 mm
 motor.set_position_mm(0.0)?;   // ALWAYS home to zero on first use!
-motor.set_position_mm(200.0)?; // move to 200 mm
-
-if let Some(mm) = motor.read_position()? {
-    println!("position: {mm} mm");
-}
 ```
 
 ### As a CLI
@@ -29,7 +25,7 @@ if let Some(mm) = motor.read_position()? {
 ```sh
 # UDP gateway mode
 lifting-motor --mode udp read
-lifting-motor --mode udp pos 200
+lifting-motor --mode udp pos 500
 lifting-motor --mode udp zero
 
 # Serial mode
@@ -40,6 +36,24 @@ lifting-motor --mode serial --serial-port /dev/ttyACM0 watch 90
 lifting-motor --mode udp
 ```
 
+### Position window (environment variables)
+
+Millimetre commands are clamped to a configurable window before being sent:
+values below the minimum go to the minimum, values above the maximum go to
+the maximum. Defaults: **min 250 mm, max 700 mm**.
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `LIFTING_MOTOR_MIN_MM` | lower bound of the position window | `250` |
+| `LIFTING_MOTOR_MAX_MM` | upper bound of the position window | `700` |
+
+```sh
+LIFTING_MOTOR_MIN_MM=100 LIFTING_MOTOR_MAX_MM=600 lifting-motor --mode udp pos 800
+# 800 -> clamped to 600 mm
+```
+
+Programmatically, use [`LiftingMotor::with_position_limits`].
+
 ## Motor characteristics
 
 | Parameter | Value |
@@ -48,7 +62,6 @@ lifting-motor --mode udp
 | Encoder counts per revolution | 32768 |
 | Screw travel per revolution | 0.63636364 mm |
 | Stroke | 700 mm (1100 revolutions, raw limit `36044800`) |
-| Max commanded position | 695 mm (700 - 5 mm headroom) |
 
 Position conversions truncate towards zero, matching the behaviour of the
 `np.int32(...)` / `int(...)` conversions used in the original tooling.
