@@ -105,19 +105,26 @@ impl<T: Transport> LiftingMotor<T> {
 
     /// Read one position reply, if available.
     ///
-    /// Returns `Ok(None)` when no (complete) response is pending. On success
-    /// the decoded millimetre value is cached in [`Self::position_mm`].
+    /// The buffer may contain multiple back-to-back replies (e.g. the `0x06`
+    /// init frames echoed in front of the position frame), so the response is
+    /// located by scanning for the position frame pattern instead of matching
+    /// the whole buffer. Returns `Ok(None)` when no complete response is
+    /// pending. On success the decoded millimetre value is cached in
+    /// [`Self::position_mm`].
     pub fn poll_position(&mut self) -> Result<Option<i64>> {
         let Some(reply) = self.transport.recv()? else {
             return Ok(None);
         };
-        if reply.len() < 7 || !crate::modbus::is_position_response(&reply) {
-            return Ok(None);
+        for start in 0..=reply.len().saturating_sub(7) {
+            let window = &reply[start..];
+            if crate::modbus::is_position_response(window) {
+                let encoder = decode_position(window) as f64;
+                let mm = (encoder / RATIO_K_2 * RATIO_K_1) as i64;
+                self.position_mm = mm;
+                return Ok(Some(mm));
+            }
         }
-        let encoder = decode_position(&reply) as f64;
-        let mm = (encoder / RATIO_K_2 * RATIO_K_1) as i64;
-        self.position_mm = mm;
-        Ok(Some(mm))
+        Ok(None)
     }
 
     /// Convenience: request the position and read one reply.
@@ -222,5 +229,25 @@ mod tests {
         let mut motor = LiftingMotor::new(t);
         assert_eq!(motor.poll_position().unwrap(), None);
         assert_eq!(motor.position_mm(), 0);
+    }
+
+    #[test]
+    fn poll_position_finds_frame_in_multiplexed_buffer() {
+        // Reproduces the real-world case: the motor's `0x06` replies are
+        // echoed back in front of the position reply, all in one read.
+        let mut buf = Vec::new();
+        for frame in crate::modbus::init_frames() {
+            buf.extend_from_slice(&frame);
+        }
+        // position reply: 01 03 04 00 00 02 26 + crc -> 700 mm
+        buf.extend_from_slice(&[0x01, 0x03, 0x04, 0x00, 0x00, 0x02, 0x26, 0x00, 0x00]);
+
+        let t = LoopbackTransport::new();
+        t.inject(buf);
+        let mut motor = LiftingMotor::new(t);
+
+        let mm = motor.poll_position().unwrap();
+        assert_eq!(mm, Some(700));
+        assert_eq!(motor.position_mm(), 700);
     }
 }
